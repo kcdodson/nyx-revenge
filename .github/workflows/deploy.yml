@@ -22,8 +22,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - name: Build and encrypt game
+        env:
+          NYX_TESTER_PASSWORD: ${{ secrets.NYX_TESTER_PASSWORD }}
+        run: npm run build:protected
       - uses: actions/configure-pages@v5
+      - name: Verify encrypted deployment output
+        run: node scripts/verify-protected.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
