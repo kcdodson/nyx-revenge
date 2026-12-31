@@ -4,6 +4,14 @@
 
 A one-button comic-book dodging game that runs in the browser on phones and desktop. You are a masked cockroach collecting money bags while NYX, the boss overhead, tracks you and changes expressions. Dodge NYX's fists and lightning, collect as many money bags as you can, and survive as long as possible.
 
+## Comic intro
+
+An eight-panel comic intro plays automatically on a player's first visit. The browser remembers when the intro has been finished or skipped, so returning players go straight to the title screen.
+
+- Tap or click the comic or the button below it to advance. On desktop, press **Space**, **W**, **Up Arrow**, **Right Arrow**, or **Enter**.
+- Use **Skip** or press **Escape** to go to the title screen.
+- Use **Watch Intro** on the title screen to replay it at any time.
+
 ## Controls
 
 - **Phone or tablet:** tap the arena or the large button below it to start, then tap again to flip direction and dash.
@@ -43,6 +51,6 @@ index.html                   Page shell with mobile viewport settings
 src/main.tsx                 React entry
 src/App.tsx                  Game rendering, gameplay, audio, and ad director
 src/index.css                Responsive layouts for phones and desktop
-public/assets/               Compressed WebP comic-book art
+public/assets/               Compressed WebP game art and intro panels
 .github/workflows/deploy.yml GitHub Pages deployment
 ```

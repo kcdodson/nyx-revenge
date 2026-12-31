@@ -4,6 +4,8 @@ import {
   useRef,
   useCallback,
   type PointerEvent,
+  type MouseEvent,
+  Fragment,
 } from "react";
 
 // Standalone dark theme matching the canvas kit's token shape.
@@ -150,6 +152,45 @@ const BASE_ROACH_SPEED = 82;
 const DASH_SPEED_MULT = 1.95;
 const DASH_DURATION = 0.14;
 const GRACE_PERIOD_RUNS = 2;
+
+const INTRO_SEEN_KEY = "nyx_revenge_intro_seen_v1";
+const INTRO_PANEL_SECONDS = 3.6;
+const INTRO_END_SECONDS = 3.0;
+const INTRO_CAPTIONS = [
+  "All night, NYX could only think about one thing...",
+  "HIS sandwich.",
+  "Bagged. Labeled. Off-limits. ...GONE.",
+  "Somebody touched it.",
+  "Big. Mistake.",
+  "NYX unleashed his fury.",
+  "His curse tore the thief apart...",
+  "...and rebuilt him as the lowest thing that crawls.",
+];
+
+function readIntroSeen(): boolean {
+  try {
+    return window.localStorage.getItem(INTRO_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveIntroSeen(): void {
+  try {
+    window.localStorage.setItem(INTRO_SEEN_KEY, "1");
+  } catch {
+    // The intro still works when storage is unavailable.
+  }
+}
+
+interface IntroState {
+  index: number;
+  time: number;
+  previous: number;
+  previousTime: number;
+  entered: boolean;
+  waited: number;
+}
 
 const COMIC_FONT = "system-ui, -apple-system, sans-serif";
 
@@ -488,6 +529,19 @@ function createAudioEngine() {
   };
 
   return {
+    unlock: () => { ensureCtx(); },
+    whenReady: (fn: () => void) => {
+      if (muted || !ctx) return;
+      if (ctx.state === "running") {
+        fn();
+        return;
+      }
+      const c = ctx;
+      const requested = performance.now();
+      c.resume().then(() => {
+        if (!muted && c.state === "running" && performance.now() - requested < 500) fn();
+      }).catch(() => {});
+    },
     setMuted: (m: boolean) => {
       muted = m;
     },
@@ -750,7 +804,66 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [activeAd !== null, finishActiveAd]);
 
+  const [initialIntro] = useState<number>(() => (readIntroSeen() ? -1 : 0));
+  const [introStep, setIntroStep] = useState<number>(initialIntro);
+  const introRef = useRef<IntroState>({
+    index: initialIntro,
+    time: 0,
+    previous: -1,
+    previousTime: 0,
+    entered: false,
+    waited: 0,
+  });
+
+  const finishIntro = useCallback(() => {
+    if (introRef.current.index < 0) return;
+    introRef.current.index = -1;
+    saveIntroSeen();
+    setIntroStep(-1);
+  }, []);
+
+  const advanceIntro = useCallback(() => {
+    const intro = introRef.current;
+    if (intro.index < 0) return;
+    if (intro.index >= INTRO_CAPTIONS.length) {
+      finishIntro();
+      return;
+    }
+    intro.previous = intro.index;
+    intro.previousTime = intro.time;
+    intro.index += 1;
+    intro.time = 0;
+    intro.entered = false;
+    intro.waited = 0;
+    setIntroStep(intro.index);
+  }, [finishIntro]);
+
+  const replayIntro = useCallback(() => {
+    if (stateRef.current.status !== "idle") return;
+    audioRef.current.unlock();
+    introRef.current = { index: 0, time: 0, previous: -1, previousTime: 0, entered: false, waited: 0 };
+    setIntroStep(0);
+  }, []);
+
+  useEffect(() => {
+    const unlock = () => {
+      if (introRef.current.index >= 0) audioRef.current.unlock();
+    };
+    window.addEventListener("pointerdown", unlock, true);
+    window.addEventListener("touchend", unlock, true);
+    window.addEventListener("keydown", unlock, true);
+    return () => {
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("touchend", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+    };
+  }, []);
+
   const handleActionPress = useCallback(() => {
+    if (introRef.current.index >= 0) {
+      advanceIntro();
+      return;
+    }
     const g = stateRef.current;
     if (g.status === "ad") {
       return;
@@ -778,11 +891,18 @@ export default function App() {
       audioRef.current.playFlip();
       spawnBurst(g, r.x - r.dir * 4, GROUND, 6, "#d8c8a8");
     }
-  }, [requestRetryWithAdDirector, spawnBurst, startNewRun]);
+  }, [advanceIntro, requestRetryWithAdDirector, spawnBurst, startNewRun]);
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
+      if (introRef.current.index >= 0 && (e.code === "Escape" || e.code === "ArrowRight" || e.code === "Enter")) {
+        if (e.target instanceof HTMLButtonElement && e.code === "Enter") return;
+        e.preventDefault();
+        if (!e.repeat) {
+          if (e.code === "Escape") finishIntro();
+          else advanceIntro();
+        }
+      } else if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
         e.preventDefault();
         if (!e.repeat) {
           handleActionPress();
@@ -794,7 +914,7 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown, { passive: false });
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleActionPress, toggleMute]);
+  }, [handleActionPress, toggleMute, finishIntro, advanceIntro]);
 
   useEffect(() => {
     let rafId = 0;
@@ -2233,6 +2353,155 @@ export default function App() {
       }
     };
 
+    const getIntroPanel = (index: number): HTMLImageElement | null => {
+      if (index < 0 || index >= INTRO_CAPTIONS.length) return null;
+      return getArt("intro-panel-" + (index + 1));
+    };
+
+    const updateIntro = (dt: number) => {
+      const intro = introRef.current;
+      if (intro.index < 0) return;
+      const index = intro.index;
+      if (!intro.entered) {
+        intro.waited += dt;
+        if (index < INTRO_CAPTIONS.length && !getIntroPanel(index) && intro.waited < 3) return;
+        intro.entered = true;
+        const audio = audioRef.current;
+        audio.whenReady(() => {
+          if (introRef.current.index !== index) return;
+          if (index === 5 || index === 6) audio.playZap();
+          else if (index === 4) audio.playCharge(1.1);
+          else if (index === 3) audio.playFlip();
+          else if (index === INTRO_CAPTIONS.length) audio.playBag();
+        });
+        return;
+      }
+      intro.time += dt;
+      const duration = index < INTRO_CAPTIONS.length ? INTRO_PANEL_SECONDS : INTRO_END_SECONDS;
+      if (intro.time >= duration) advanceIntro();
+    };
+
+    const drawIntroScene = (ctx: CanvasRenderingContext2D, index: number, time: number, offsetX: number) => {
+      const progress = Math.min(1, time / (index < INTRO_CAPTIONS.length ? INTRO_PANEL_SECONDS : INTRO_END_SECONDS));
+      ctx.save();
+      ctx.translate(offsetX, 0);
+      if (index < INTRO_CAPTIONS.length) {
+        const panel = getIntroPanel(index);
+        if (panel) {
+          const iw = panel.naturalWidth;
+          const ih = panel.naturalHeight;
+          // Scale the entire panel, preserving every part of the artwork.
+          const maxW = LOGICAL_WIDTH - 40;
+          const maxH = LOGICAL_HEIGHT - 36;
+          const fit = Math.min(maxW / iw, maxH / ih);
+          const zoom = 0.955 + 0.045 * progress;
+          const w = iw * fit * zoom;
+          const h = ih * fit * zoom;
+          const dir = index % 2 === 0 ? 1 : -1;
+          const cx = LOGICAL_WIDTH / 2 + dir * (progress - 0.5) * 12;
+          const cy = LOGICAL_HEIGHT / 2 - 2 + (0.5 - progress) * 4;
+          const lightning = index === 5 || index === 6;
+          ctx.save();
+          if (lightning && time < 0.22) {
+            ctx.translate(Math.sin(time * 110) * 3, Math.cos(time * 95) * 2);
+          }
+          ctx.shadowColor = lightning ? "#67e8f9" : "#d6b85a";
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetX = 5;
+          ctx.shadowOffsetY = 5;
+          ctx.drawImage(panel, cx - w / 2, cy - h / 2, w, h);
+          ctx.restore();
+        }
+
+      } else {
+        const cx = LOGICAL_WIDTH / 2;
+        ctx.save();
+        ctx.fillStyle = "rgba(250, 204, 21, 0.12)";
+        for (let k = 0; k < 18; k++) {
+          const a = (k / 18) * Math.PI * 2 + time * 0.04;
+          ctx.beginPath();
+          ctx.moveTo(cx, 225);
+          ctx.lineTo(cx + Math.cos(a) * 800, 225 + Math.sin(a) * 800);
+          ctx.lineTo(cx + Math.cos(a + 0.13) * 800, 225 + Math.sin(a + 0.13) * 800);
+          ctx.closePath();
+          ctx.fill();
+        }
+        comicLabel(ctx, "Now the roach must survive", cx, 143, "#fafaf9", 38);
+        ctx.font = "900 62px " + COMIC_FONT;
+        ctx.textAlign = "center";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 10;
+        ctx.strokeStyle = "#17111c";
+        ctx.strokeText("NYX'S REVENGE.", cx + 3, 218);
+        ctx.strokeText("NYX'S REVENGE.", cx, 215);
+        ctx.fillStyle = "#fbbf24";
+        ctx.fillText("NYX'S REVENGE.", cx, 215);
+        const roach = getArt("roach");
+        if (roach) {
+          const rh = 172 + progress * 10;
+          const rw = rh * roach.naturalWidth / roach.naturalHeight;
+          ctx.drawImage(roach, cx - rw / 2, 252 - progress * 4, rw, rh);
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+    };
+
+    const drawIntro = (ctx: CanvasRenderingContext2D) => {
+      const intro = introRef.current;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      ctx.clip();
+      ctx.fillStyle = "#17111f";
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.055)";
+      for (let y = 8; y < LOGICAL_HEIGHT; y += 16) {
+        for (let x = 8 + ((y / 16) % 2) * 8; x < LOGICAL_WIDTH; x += 16) {
+          ctx.fillRect(x, y, 2.5, 2.5);
+        }
+      }
+
+      const transition = 0.24;
+      if (intro.previous >= 0 && intro.time < transition) {
+        const t = Math.max(0, Math.min(1, intro.time / transition));
+        const ease = 1 - Math.pow(1 - t, 3);
+        drawIntroScene(ctx, intro.previous, intro.previousTime, -120 * ease);
+        const edge = -120 + (LOGICAL_WIDTH + 240) * (1 - ease);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(edge + 70, 0);
+        ctx.lineTo(LOGICAL_WIDTH + 200, 0);
+        ctx.lineTo(LOGICAL_WIDTH + 200, LOGICAL_HEIGHT);
+        ctx.lineTo(edge - 70, LOGICAL_HEIGHT);
+        ctx.closePath();
+        ctx.clip();
+        ctx.fillStyle = "#17111f";
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+        drawIntroScene(ctx, intro.index, intro.time, 160 * (1 - ease));
+        ctx.restore();
+        ctx.beginPath();
+        ctx.moveTo(edge + 70, 0);
+        ctx.lineTo(edge - 70, LOGICAL_HEIGHT);
+        ctx.lineWidth = 16;
+        ctx.strokeStyle = "#fbbf24";
+        ctx.stroke();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#100c14";
+        ctx.stroke();
+      } else {
+        drawIntroScene(ctx, intro.index, intro.time, 0);
+      }
+
+      if ((intro.index === 5 || intro.index === 6) && intro.entered && intro.time < 0.28) {
+        ctx.fillStyle = "#f0fdff";
+        ctx.globalAlpha = 0.62 * (1 - intro.time / 0.28);
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+    };
+
     const render = () => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -2254,6 +2523,12 @@ export default function App() {
       ctx.scale(dpr, dpr);
       ctx.fillStyle = "#12141d";
       ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      if (introRef.current.index >= 0) {
+        drawIntro(ctx);
+        ctx.restore();
+        return;
+      }
 
       if (g.shakeTimer > 0) {
         const mag = g.shakeIntensity * 3 * (g.shakeTimer / 0.25);
@@ -2315,6 +2590,7 @@ export default function App() {
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      updateIntro(Math.min(0.25, Math.max(0, (now - lastTs) / 1000)));
       lastTs = now;
       update(dt);
       render();
@@ -2528,7 +2804,48 @@ export default function App() {
             <img src="./assets/comic-nyx-smug.webp" alt="nyx-smug" />
             <img src="./assets/hand-fist.webp" alt="fist" />
             <img src="./assets/roach-masked.webp" alt="roach" />
+            <img src="./assets/intro-panel-1.webp" alt="intro-panel-1" />
+            <img src="./assets/intro-panel-2.webp" alt="intro-panel-2" />
+            <img src="./assets/intro-panel-3.webp" alt="intro-panel-3" />
+            <img src="./assets/intro-panel-4.webp" alt="intro-panel-4" />
+            <img src="./assets/intro-panel-5.webp" alt="intro-panel-5" />
+            <img src="./assets/intro-panel-6.webp" alt="intro-panel-6" />
+            <img src="./assets/intro-panel-7.webp" alt="intro-panel-7" />
+            <img src="./assets/intro-panel-8.webp" alt="intro-panel-8" />
           </div>
+
+          {introStep < 0 && status === "idle" && (
+            <button
+              type="button"
+              onPointerDown={(e: PointerEvent<HTMLButtonElement>) => e.stopPropagation()}
+              onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                e.stopPropagation();
+                replayIntro();
+              }}
+              style={{
+                position: "absolute", left: "50%", top: "64%",
+                transform: "translateX(-50%)", zIndex: 5, whiteSpace: "nowrap", ...{
+                padding: "9px 16px",
+                minHeight: "38px",
+                borderRadius: "4px",
+                border: "2px solid #17111c",
+                backgroundColor: "#fbbf24",
+                color: "#17111c",
+                boxShadow: "3px 3px 0 #17111c",
+                fontFamily: COMIC_FONT,
+                fontSize: "14px",
+                fontWeight: 900,
+                letterSpacing: "0.03em",
+                cursor: "pointer",
+                touchAction: "manipulation",
+              },
+              }}
+            >
+              Watch Intro
+            </button>
+          )}
+
+
 
           {activeAd && (
             <div
@@ -2658,6 +2975,67 @@ export default function App() {
               </div>
             </div>
           )}
+          {introStep >= 0 && (
+            <div
+              onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
+                if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+                e.preventDefault();
+                advanceIntro();
+              }}
+              style={{
+                position: "relative", display: "flex", alignItems: "stretch",
+                gap: "10px", padding: "10px 12px 12px",
+                backgroundColor: "#17111f", cursor: "pointer",
+                touchAction: "manipulation",
+              }}
+            >
+              <div
+                aria-live="polite"
+                data-intro-step={introStep}
+                style={introStep === INTRO_CAPTIONS.length ? {
+                  flex: 1, minHeight: "56px", display: "flex", alignItems: "center",
+                  color: "#e7e5e4", fontFamily: COMIC_FONT, fontSize: "14px", fontWeight: 700,
+                } : {
+                  flex: 1, minWidth: 0, minHeight: "56px",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  boxSizing: "border-box", padding: "8px 12px",
+                  textAlign: "center", textTransform: "none",
+                  fontFamily: COMIC_FONT, fontWeight: 900,
+                  fontSize: "clamp(17px, 3.2vw, 25px)", lineHeight: 1.15,
+                  color: "#17111c",
+                  backgroundColor: introStep === 5 || introStep === 6 ? "#ecfeff" : "#fde68a",
+                  border: "3px solid #100c14",
+                  boxShadow: introStep === 5 || introStep === 6 ? "3px 3px 0 #22d3ee" : "3px 3px 0 #000000",
+                  transform: introStep % 2 === 0 ? "rotate(-0.4deg)" : "rotate(0.4deg)",
+                }}
+              >
+                {introStep < INTRO_CAPTIONS.length
+                  ? INTRO_CAPTIONS[introStep]
+                  : "Tap to continue to the title screen."}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                    e.stopPropagation();
+                    finishIntro();
+                  }}
+                  style={{
+                    padding: "8px 13px", minHeight: "40px", borderRadius: "4px",
+                    border: "2px solid #17111c", backgroundColor: "#fbbf24",
+                    color: "#17111c", boxShadow: "3px 3px 0 #000000",
+                    fontFamily: COMIC_FONT, fontSize: "14px", fontWeight: 900,
+                    cursor: "pointer", touchAction: "manipulation",
+                  }}
+                >
+                  Skip ▸
+                </button>
+                <span aria-hidden="true" style={{ color: "#e7e5e4", fontFamily: COMIC_FONT, fontSize: "11px", fontWeight: 800 }}>
+                  {introStep < INTRO_CAPTIONS.length ? (introStep + 1) + " / 8" : " "}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Dedicated One-Button Flip & Dash Thumb Bar + Scarcity Revive Offer */}
@@ -2733,7 +3111,9 @@ export default function App() {
               WebkitTapHighlightColor: "transparent",
             }}
           >
-            {status === "playing"
+            {introStep >= 0
+              ? (introStep === INTRO_CAPTIONS.length ? "TAP FOR TITLE" : "TAP FOR NEXT PANEL")
+              : status === "playing"
               ? "TAP TO FLIP & DASH"
               : status === "gameover"
                 ? "TAP TO RETRY"
